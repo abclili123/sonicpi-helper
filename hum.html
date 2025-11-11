@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Hum Melody Recorder with Note Grid</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #101010;
+      color: #f5f5f5;
+      text-align: center;
+      padding: 30px;
+    }
+    h1 { margin-bottom: 0.2em; }
+    #note {
+      font-size: 3em;
+      margin: 0.2em 0;
+    }
+    #freq {
+      font-size: 1.2em;
+      color: #ccc;
+    }
+    #controls {
+      margin-top: 1.5em;
+    }
+    input, button {
+      font-size: 1em;
+      padding: 10px;
+      border-radius: 8px;
+      border: none;
+      margin: 0.3em;
+    }
+    input {
+      width: 80px;
+      text-align: center;
+    }
+    button {
+      background: #4caf50;
+      color: white;
+      cursor: pointer;
+    }
+    button:hover {
+      background: #66bb6a;
+    }
+
+    /* Grid container */
+    .grid-container {
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      margin-top: 30px;
+      width: 90%;
+      margin-left: auto;
+      margin-right: auto;
+    }
+
+    /* Y-axis labels */
+    #y-axis {
+      position: relative;
+      width: 50px;
+      text-align: right;
+      font-size: 0.8em;
+      color: #aaa;
+      padding-right: 5px;
+    }
+
+    .note-label {
+      position: absolute;
+      right: 5px;
+      transform: translateY(-50%);
+    }
+
+    /* Main grid */
+    #grid {
+      position: relative;
+      flex: 1;
+      height: 300px;
+      background: #1e1e1e;
+      border: 2px solid #333;
+      border-radius: 10px;
+      overflow-x: auto;
+    }
+
+    .note-line {
+      position: absolute;
+      left: 0;
+      width: 100%;
+      height: 1px;
+      background: #333;
+    }
+
+    .note-block {
+      position: absolute;
+      background: #ff4081;
+      border-radius: 4px;
+      opacity: 0.9;
+    }
+  </style>
+</head>
+<body>
+  <h1>🎤 Hum Melody Recorder</h1>
+  <div id="note">--</div>
+  <div id="freq">Press Start</div>
+  <div id="controls">
+    BPM: <input type="number" id="bpm" value="120" />
+    <button id="start">Start Listening</button>
+    <button id="record" disabled>Record</button>
+    <button id="stop" disabled>Stop</button>
+  </div>
+
+  <div class="grid-container">
+    <div id="y-axis"></div>
+    <div id="grid"></div>
+  </div>
+
+  <script type="module">
+    import { PitchDetector } from 'https://cdn.jsdelivr.net/npm/pitchy@4.0.3/+esm';
+
+    const noteDisplay = document.getElementById('note');
+    const freqDisplay = document.getElementById('freq');
+    const bpmInput = document.getElementById('bpm');
+    const startBtn = document.getElementById('start');
+    const recordBtn = document.getElementById('record');
+    const stopBtn = document.getElementById('stop');
+    const grid = document.getElementById('grid');
+    const yAxis = document.getElementById('y-axis');
+
+    let audioContext, analyzer, detector, input;
+    let recording = false;
+    let melody = [];
+    let beatInterval, beatTimer;
+    let currentBeat = 0;
+
+    const noteNames = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+    const minMidi = 48; // C3
+    const maxMidi = 84; // C6
+
+    // Create note labels and lines
+    function drawGrid() {
+      const range = maxMidi - minMidi;
+      for (let i = minMidi; i <= maxMidi; i++) {
+        const noteName = noteNames[i % 12];
+        const octave = Math.floor(i / 12) - 1;
+        const y = midiToY(i);
+
+        // horizontal line
+        const line = document.createElement('div');
+        line.className = 'note-line';
+        line.style.top = `${y}px`;
+        grid.appendChild(line);
+
+        // label
+        const label = document.createElement('div');
+        label.className = 'note-label';
+        label.textContent = `${noteName}${octave}`;
+        label.style.top = `${y}px`;
+        yAxis.appendChild(label);
+      }
+    }
+
+    function getNoteInfo(frequency) {
+      const noteNumber = 12 * (Math.log2(frequency / 440)) + 69;
+      const roundedNote = Math.round(noteNumber);
+      const noteIndex = roundedNote % 12;
+      const octave = Math.floor(roundedNote / 12) - 1;
+      const noteName = noteNames[noteIndex];
+      return { noteName, octave, midi: roundedNote };
+    }
+
+    function midiToY(midi) {
+      const range = maxMidi - minMidi;
+      const normalized = (midi - minMidi) / range;
+      return (1 - normalized) * 300; // 300px grid height
+    }
+
+    function addNoteBlock(note, beat) {
+      const div = document.createElement('div');
+      div.className = 'note-block';
+      div.style.left = `${beat * 30}px`;
+      div.style.top = `${midiToY(note.midi) - 5}px`;
+      div.style.width = '28px';
+      div.style.height = '10px';
+      grid.appendChild(div);
+    }
+
+    startBtn.onclick = async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioContext = new AudioContext();
+      analyzer = audioContext.createAnalyser();
+      analyzer.fftSize = 2048;
+      const source = audioContext.createMediaStreamSource(stream);
+      source.connect(analyzer);
+      detector = PitchDetector.forFloat32Array(analyzer.fftSize);
+      input = new Float32Array(detector.inputLength);
+
+      startBtn.disabled = true;
+      recordBtn.disabled = false;
+      freqDisplay.textContent = 'Ready to record';
+      drawGrid();
+      updatePitch();
+    };
+
+    recordBtn.onclick = () => {
+      recording = true;
+      recordBtn.disabled = true;
+      stopBtn.disabled = false;
+      melody = [];
+      currentBeat = 0;
+      grid.querySelectorAll('.note-block').forEach(n => n.remove());
+      const bpm = parseInt(bpmInput.value);
+      beatInterval = 60000 / bpm; // ms per beat
+      beatTimer = setInterval(() => { currentBeat++; }, beatInterval);
+    };
+
+    stopBtn.onclick = () => {
+      recording = false;
+      recordBtn.disabled = false;
+      stopBtn.disabled = true;
+      clearInterval(beatTimer);
+      console.log('Melody:', melody.map(n => `${n.noteName}${n.octave}`));
+    };
+
+    function updatePitch() {
+      analyzer.getFloatTimeDomainData(input);
+      const [pitch, clarity] = detector.findPitch(input, audioContext.sampleRate);
+
+      if (clarity > 0.95 && pitch > 50 && pitch < 2000) {
+        const note = getNoteInfo(pitch);
+        noteDisplay.textContent = `${note.noteName}${note.octave}`;
+        freqDisplay.textContent = `${pitch.toFixed(1)} Hz`;
+
+        if (recording) {
+          const last = melody[melody.length - 1];
+          if (!last || last.beat !== currentBeat) {
+            melody.push({ ...note, beat: currentBeat });
+            addNoteBlock(note, currentBeat);
+          }
+        }
+      } else {
+        noteDisplay.textContent = '--';
+      }
+
+      requestAnimationFrame(updatePitch);
+    }
+  </script>
+</body>
+</html>

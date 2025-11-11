@@ -1,0 +1,570 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Tap Mode Metronome with Sonic Pi Export</title>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #111;
+      color: #eee;
+      text-align: center;
+      padding: 20px;
+    }
+
+    h1 { margin-bottom: 0.3em; }
+
+    input, select, button {
+      font-size: 1em;
+      padding: 8px 12px;
+      border-radius: 6px;
+      margin: 5px;
+      border: none;
+    }
+
+    button {
+      background: #4caf50;
+      color: white;
+      cursor: pointer;
+    }
+
+    button:hover { background: #66bb6a; }
+
+    #grid {
+        position: relative;
+        width: 90%;
+        height: 150px;
+        margin: 30px auto;
+        background: #1e1e1e;
+        border: 2px solid #333;
+        border-radius: 10px;
+        overflow-x: hidden;
+        }
+
+        .tick-line {
+        position: absolute;
+        top: 0;
+        width: 2px;
+        background: #555;
+        }
+
+        .tick-line.half {
+        height: 50%;
+        top: 50%;
+        }
+
+        .tick-line.whole {
+        height: 100%;
+        }
+
+        .tap-marker {
+        position: absolute;
+        top: 0;
+        width: 6px;
+        height: 100%;
+        background: #ff4081;
+        border-radius: 3px;
+        }
+
+        #playhead {
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 3px;
+        height: 100%;
+        background: #4caf50;
+        }
+
+    .flash { background: #4caf50 !important; }
+
+    #info { margin-top: 20px; color: #bbb; }
+
+    #sonicPiCode {
+      margin-top: 20px;
+      padding: 10px;
+      background: #222;
+      border: 1px solid #555;
+      text-align: left;
+      white-space: pre;
+      font-family: monospace;
+      max-width: 90%;
+      margin-left: auto;
+      margin-right: auto;
+    }
+  </style>
+</head>
+<body>
+  <h1>🎵 Tap Pattern Generator (with Sonic Pi Export)</h1>
+
+  <label for="bpm">BPM:</label>
+  <input type="number" id="bpm" value="120" min="40" max="240">
+
+  <label for="mode">Metronome:</label>
+  <select id="mode">
+    <option value="both">Both</option>
+    <option value="sound">Sound Only</option>
+    <option value="visual">Visual Only</option>
+    <option value="off">Off</option>
+  </select>
+
+  <label for="bars">Bars:</label>
+  <select id="bars">
+    <option value="1">1 Bar (4 beats)</option>
+    <option value="2">2 Bars (8 beats)</option>
+  </select>
+
+  <div>
+    <button id="start">Start</button>
+    <button id="stop" disabled>Stop</button>
+    <button id="export" disabled>Export Sonic Pi Code</button>
+  </div>
+
+  <div id="grid"></div>
+
+  <button id="undo">Undo Delete</button>
+
+
+  <div id="info">
+    <p>Tap the <strong>spacebar</strong> in time with the beat!</p>
+    <p id="status">Waiting to start...</p>
+    <p id="currentBeat">Current Beat: --</p>
+    <p id="tapList"></p>
+  </div>
+
+  <div id="sonicPiCode"></div>
+
+  <script>
+    const bpmInput = document.getElementById('bpm');
+    const modeSelect = document.getElementById('mode');
+    const startBtn = document.getElementById('start');
+    const stopBtn = document.getElementById('stop');
+    const exportBtn = document.getElementById('export');
+    const grid = document.getElementById('grid');
+    const currentBeatDisplay = document.getElementById('currentBeat');
+    const tapListDisplay = document.getElementById('tapList');
+    const statusDisplay = document.getElementById('status');
+    const sonicPiDiv = document.getElementById('sonicPiCode');
+    const preRollBeats = 0.25; // record taps 0.25 beats before beat 0
+    const postRollBeats = 0.25; // record 1 extra beat after the last beat
+    const beatSpacing = 50; // pixels per beat
+    const countInOffset = 4; // count-in beats
+    let undoStack = [];
+
+
+    let audioCtx, tickBuffer;
+    let startTime = null;
+    let beatInterval = 0;
+    let beatTimer;
+    let isRunning = false;
+    let taps = [];
+    let beatCount = 0;
+
+    async function loadTick() {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const response = await fetch("https://actions.google.com/sounds/v1/alarms/beep_short.ogg");
+      const arrayBuffer = await response.arrayBuffer();
+      tickBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+    }
+
+    function playTick(isCountIn = false) {
+      if (modeSelect.value === "sound" || modeSelect.value === "both") {
+        const source = audioCtx.createBufferSource();
+        source.buffer = tickBuffer;
+        const gain = audioCtx.createGain();
+        gain.gain.value = isCountIn ? 0.5 : 1;
+        source.connect(gain).connect(audioCtx.destination);
+        source.start();
+      }
+    }
+
+    function flashGrid(isCountIn = false) {
+      if (modeSelect.value === "visual" || modeSelect.value === "both") {
+        grid.classList.add("flash");
+        grid.style.borderColor = isCountIn ? "#4caf50" : "#fff";
+        setTimeout(() => { grid.classList.remove("flash"); grid.style.borderColor = "#333"; }, 100);
+      }
+    }
+
+function drawBeatMarkers(totalBeats) {
+  const beatSpacing = 50; // pixels per beat
+  const beatsPerBar = 4;  // assuming 4/4 time
+  grid.innerHTML = '';
+
+  // Count-in: 4 beats
+  for (let i = 0; i < 4; i++) {
+    const line = document.createElement('div');
+    line.className = 'tick-line whole';
+    line.style.left = (i * beatSpacing) + 'px';
+
+    // Make the first beat of each bar thicker
+    if (i % beatsPerBar === 0) line.style.width = '4px';
+    grid.appendChild(line);
+
+    // Half-beat after each beat
+    const halfLine = document.createElement('div');
+    halfLine.className = 'tick-line half';
+    halfLine.style.left = (i * beatSpacing + beatSpacing / 2) + 'px';
+    grid.appendChild(halfLine);
+  }
+
+  // Main recording beats
+  for (let i = 0; i <= totalBeats; i++) {
+    const line = document.createElement('div');
+    line.className = 'tick-line whole';
+    line.style.left = ((i + 4) * beatSpacing) + 'px'; // offset by count-in
+
+    // Make the first beat of each bar thicker
+    if (i % beatsPerBar === 0) line.style.width = '4px';
+    grid.appendChild(line);
+
+    if (i < totalBeats) {
+      const halfLine = document.createElement('div');
+      halfLine.className = 'tick-line half';
+      halfLine.style.left = ((i + 4) * beatSpacing + beatSpacing / 2) + 'px';
+      grid.appendChild(halfLine);
+    }
+  }
+
+  // Add playhead
+  const playhead = document.createElement('div');
+  playhead.id = 'playhead';
+  grid.appendChild(playhead);
+
+  return playhead;
+}
+
+function movePlayhead(playhead, totalBeats) {
+  const beatSpacing = 50;
+  const bpm = parseFloat(bpmInput.value);
+  const beatDuration = 60 / bpm; // seconds per beat
+  const startTime = audioCtx.currentTime;
+
+  const totalDistance = totalBeats * beatSpacing; // final left position in px
+
+  const interval = setInterval(() => {
+    const elapsed = audioCtx.currentTime - startTime;
+    const pixels = Math.min((elapsed / beatDuration) * beatSpacing, totalDistance);
+    playhead.style.left = pixels + 'px';
+
+    if (pixels >= totalDistance) clearInterval(interval);
+  }, 20);
+}
+
+
+const barsSelect = document.getElementById('bars');
+
+// Draw grid dynamically based on dropdown
+function updateGrid() {
+  const bars = parseInt(barsSelect.value);
+  const totalBeats = bars * 4;
+  drawBeatMarkers(totalBeats);
+}
+
+// Call once on page load
+updateGrid();
+
+// Redraw grid whenever the dropdown changes
+barsSelect.addEventListener('change', () => {
+  updateGrid();
+});
+
+function startMetronome() {
+  const bpm = parseFloat(bpmInput.value);
+  beatInterval = 60 / bpm;
+  beatCount = 0;
+  const totalBeats = parseInt(document.getElementById('bars').value) * 4;
+
+  // Add playhead
+  let playhead = document.getElementById('playhead');
+  if (!playhead) {
+    playhead = document.createElement('div');
+    playhead.id = 'playhead';
+    grid.appendChild(playhead);
+  }
+
+  startTime = audioCtx.currentTime;
+
+  // Move playhead over the full duration including count-in + recording + post-roll
+  const totalDurationBeats = 4 /*count-in*/ + totalBeats;
+  movePlayhead(playhead, totalDurationBeats);
+
+  let countInBeats = 0;
+  statusDisplay.textContent = "Count-in: 4 beats...";
+
+  const countInTimer = setInterval(() => {
+    playTick(true);
+    flashGrid(true);
+    countInBeats++;
+
+    if (countInBeats >= 4) {
+      clearInterval(countInTimer);
+      statusDisplay.textContent = "Recording taps...";
+      isRunning = true;
+
+      // Stop automatically after recording beats + post-roll
+      const totalRecordingDuration = (totalBeats + postRollBeats) * beatInterval * 1000;
+      setTimeout(() => stopMetronome(), totalRecordingDuration);
+
+      // Optional: play ticks for recording beats
+      let beatNum = 0;
+      const beatIntervalTimer = setInterval(() => {
+        if (!isRunning) { clearInterval(beatIntervalTimer); return; }
+        playTick();
+        flashGrid();
+        beatNum++;
+        currentBeatDisplay.textContent = "Current Beat: " + beatNum;
+      }, beatInterval * 1000);
+    }
+  }, beatInterval * 1000);
+}
+
+    function startRecordingMetronome() {
+        const totalBeats = parseInt(document.getElementById('bars').value) * 4; // 4 beats per bar
+        startTime = audioCtx.currentTime;
+        beatCount = 0;
+
+        const playhead = drawBeatMarkers(totalBeats);
+        movePlayhead(playhead, totalBeats);
+
+
+        beatTimer = setInterval(() => {
+            playTick();
+            flashGrid();
+            beatCount++;
+            currentBeatDisplay.textContent = "Current Beat: " + beatCount;
+
+            // Draw beat line
+            const x = beatCount * 50;
+            const line = document.createElement('div');
+            line.className = 'beat-line';
+            line.style.left = x + 'px';
+            grid.appendChild(line);
+
+            // Stop if we reach the selected number of beats
+            if (beatCount >= totalBeats) stopMetronome();
+        }, beatInterval * 1000);
+    }
+
+    function stopMetronome() {
+      clearInterval(beatTimer);
+      isRunning = false;
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+      exportBtn.disabled = false;
+      statusDisplay.textContent = "Stopped.";
+    }
+
+// Helper: update tap list display
+function updateTapList() {
+  tapListDisplay.textContent = "Taps (beats): " + taps.map(t => t.toFixed(2)).join(', ');
+}
+
+// Add a new tap marker at a given beat
+function addManualTap(beat) {
+  const snap = 1 / 16;
+  beat = Math.round(beat / snap) * snap;
+
+  // Prevent duplicates
+  if (taps.some(t => Math.abs(t - beat) < snap / 2)) return;
+
+  taps.push(beat);
+  taps.sort((a, b) => a - b);
+
+  const marker = document.createElement('div');
+  marker.className = 'tap-marker';
+  marker.dataset.beat = beat;
+  marker.style.left = (beat + countInOffset) * beatSpacing + 'px';
+  grid.appendChild(marker);
+
+  makeDraggable(marker);
+  setupMarkerDelete(marker);
+  updateTapList();
+}
+
+// Make marker draggable
+function makeDraggable(marker) {
+  const snapResolution = 1 / 16;
+  let startX = 0, originalLeft = 0, isDragging = false;
+
+  marker.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    startX = e.clientX;
+    originalLeft = parseFloat(marker.style.left);
+    isDragging = false;
+
+    function onMouseMove(ev) {
+      isDragging = true;
+      const dx = ev.clientX - startX;
+      let newLeft = originalLeft + dx;
+
+      // Convert to beat
+      let beat = newLeft / beatSpacing - countInOffset;
+      if (beat < 0) beat = 0;
+      beat = Math.round(beat / snapResolution) * snapResolution;
+
+      newLeft = (beat + countInOffset) * beatSpacing;
+      marker.style.left = newLeft + 'px';
+    }
+
+    function onMouseUp(ev) {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+
+      if (!isDragging) return; // single click (no move) does nothing here
+
+      // Update taps array
+      const beat = parseFloat(marker.style.left) / beatSpacing - countInOffset;
+      const index = taps.indexOf(parseFloat(marker.dataset.beat));
+      if (index !== -1) taps[index] = beat;
+      marker.dataset.beat = beat;
+      updateTapList();
+    }
+
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  });
+}
+
+// Delete marker on double-click
+function setupMarkerDelete(marker) {
+  marker.addEventListener('dblclick', (e) => {
+    e.stopPropagation(); // prevent adding new note
+    const beat = parseFloat(marker.dataset.beat);
+    const index = taps.indexOf(beat);
+    if (index !== -1) {
+      undoStack.push({ beat: taps[index], marker: marker });
+      taps.splice(index, 1);
+      marker.remove();
+      updateTapList();
+    }
+  });
+}
+
+// Click empty grid → add note
+grid.addEventListener('click', (e) => {
+  const rect = grid.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+
+  // Check if click is on marker
+  if (e.target.classList.contains('tap-marker')) return;
+
+  let beat = (x-3) / beatSpacing - countInOffset;
+  if (beat < 0) beat = 0;
+  addManualTap(beat);
+});
+
+function undoDelete() {
+  if (undoStack.length === 0) return;
+  const last = undoStack.pop();
+  grid.appendChild(last.marker);      // restore marker in DOM
+  makeDraggable(last.marker);         // make it draggable again
+  taps.push(last.beat);               // add beat
+  taps.sort((a, b) => a - b);         // sort in ascending order
+  updateTapList();
+}
+
+
+document.getElementById('undo').addEventListener('click', undoDelete);
+document.addEventListener('keydown', e => {
+  // Check for Ctrl (Windows/Linux) or Command (Mac) + Z
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault();  // prevent browser undo
+    undoDelete();
+  }
+});
+
+
+
+function updateTapList() {
+  tapListDisplay.textContent = "Taps (beats): " + taps.map(t => t.toFixed(2)).join(', ');
+}
+
+
+function addTap() {
+  if (!isRunning) return;
+  const now = audioCtx.currentTime;
+  const timeSinceStart = now - startTime;
+  let beat = timeSinceStart / beatInterval - 4;
+  if (beat < -preRollBeats) return;
+
+  taps.push(beat);
+  taps.sort((a, b) => a - b);  // ensure chronological order
+
+  const x = (beat + 4) * 50;
+  const marker = document.createElement('div');
+  marker.className = 'tap-marker';
+  marker.style.left = x + 'px';
+  marker.dataset.beat = beat;
+  grid.appendChild(marker);
+  makeDraggable(marker);
+  setupMarkerDelete(marker);
+
+  updateTapList();
+}
+
+
+function exportSonicPi() {
+  const bars = parseInt(document.getElementById('bars').value);
+  const totalBeats = bars * 4;
+
+  // Quantize taps to nearest 1/16
+  const quantizedTaps = taps.map(t => Math.round(t * 16) / 16);
+
+  // Calculate intervals between taps
+  const sleepPattern = [];
+  for (let i = 0; i < quantizedTaps.length; i++) {
+    if (i === 0) sleepPattern.push(quantizedTaps[i]);
+    else sleepPattern.push(quantizedTaps[i] - quantizedTaps[i - 1]);
+  }
+
+  // Add final silence to reach total beats
+  if (quantizedTaps.length) {
+    const lastBeat = quantizedTaps[quantizedTaps.length - 1];
+    const remaining = totalBeats - lastBeat;
+    if (remaining > 0) sleepPattern.push(remaining);
+  }
+
+  // Format as Ruby array
+  const rubyArray = `[${sleepPattern.map(v => v.toFixed(3)).join(', ')}]`;
+
+  const code = `
+# Sonic Pi generated from tap pattern
+sleep_pattern = ${rubyArray}
+sleep_pattern.each do |s|
+  sample :bd_haus  # replace with any note or sample
+  sleep s
+end
+  `.trim();
+
+  sonicPiDiv.textContent = code;
+}
+
+    startBtn.onclick = async () => {
+  if (!tickBuffer) await loadTick();
+
+  // Remove only existing taps, not the tick lines
+  document.querySelectorAll('.tap-marker').forEach(tap => tap.remove());
+
+  // Remove old playhead if it exists
+  const oldPlayhead = document.getElementById('playhead');
+  if (oldPlayhead) oldPlayhead.remove();
+
+  sonicPiDiv.textContent = '';
+  taps = [];
+  isRunning = true;
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  exportBtn.disabled = true;
+  startMetronome();
+};
+
+
+    stopBtn.onclick = () => stopMetronome();
+    exportBtn.onclick = () => exportSonicPi();
+
+    document.addEventListener('keydown', e => {
+      if (e.code === 'Space') { e.preventDefault(); addTap(); }
+    });
+  </script>
+</body>
+</html>
